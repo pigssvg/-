@@ -14,14 +14,7 @@ const escape = value => String(value).replace(/[&<>"']/g, char => ({
 })[char]);
 const number = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 6, useGrouping: false });
 const noPreference = "상관없음";
-let hasHero = false;
-
-const poster = new Image();
-poster.onload = () => {
-  hasHero = true;
-  screen.querySelector(".hero")?.classList.add("with-photo");
-};
-poster.src = "hero.jpg";
+const timer = { remaining: 300, endsAt: 0, finished: false };
 
 function recommend(names, preferences, catalog = recipes) {
   const pantry = new Set(names.map(normalize));
@@ -67,7 +60,7 @@ function go(page) {
 function ingredientsScreen() {
   const editing = state.edit >= 0;
   return `
-    <div class="hero ${hasHero ? "with-photo" : ""}">
+    <div class="hero with-photo">
       <h1 id="title" tabindex="-1">냉장고에 어떤 재료가 있나요?</h1>
       <p>지금 가지고 있는 식재료를 입력해주세요.</p>
     </div>
@@ -117,8 +110,8 @@ function meta(recipe) {
   return `<div class="meta"><span class="pill">${recipe.cuisine}</span><span>${recipe.minutes}분</span><span>· ${recipe.difficulty}</span></div>`;
 }
 
-function resultScreen() {
-  const cards = state.results.map(({ recipe, owned, missing }) => `
+function resultCards(results) {
+  return results.map(({ recipe, owned, missing }) => `
     <article class="panel recipe">
       <div><span class="pill ${missing.length ? "butter" : ""}">${missing.length ? "추가 재료 필요" : "보유 재료로 조리 가능"}</span></div>
       <h2>${recipe.name}</h2>${meta(recipe)}
@@ -128,9 +121,21 @@ function resultScreen() {
       ${missing.length ? '<p class="quiet">이 요리를 만들려면 추가 재료가 필요해요.</p>' : ""}
       <button class="primary" data-action="recipe" data-id="${recipe.id}" aria-label="${recipe.name} 레시피 보기">레시피 보기</button>
     </article>`).join("");
+}
+
+function resultScreen() {
+  const ready = state.results.filter(result => !result.missing.length);
+  const partial = state.results.filter(result => result.missing.length);
+  const sections = state.results.length ? `
+    <section class="result-group">
+      <h2>보유 재료만으로 만들 수 있어요 <span class="pill">${ready.length}개</span></h2>
+      <p class="quiet">보유 여부는 재료명 기준이에요. 조리 전 필요한 양을 확인해주세요.</p>
+      ${ready.length ? '<div class="cards">' + resultCards(ready) + '</div>' : '<p class="panel">선택한 조건에서 보유 재료만으로 만들 수 있는 메뉴가 없어요.</p>'}
+    </section>
+    ${partial.length ? '<section class="result-group"><h2>추가 재료가 필요한 메뉴 <span class="pill butter">' + partial.length + '개</span></h2><div class="cards">' + resultCards(partial) + '</div></section>' : ""}
+  ` : '<div class="panel">조건에 맞는 레시피를 찾지 못했어요. 재료나 선택 조건을 변경해보세요.</div>';
   return intro("이런 요리는 어떠세요?", "보유한 재료와 취향에 맞는 레시피를 추천해드릴게요.") +
-    (state.results.length ? '<p class="quiet">추천 ' + state.results.length + '개 · 보유 여부는 재료명 기준이며 수량은 미확인입니다.</p><div class="cards">' +
-      cards + "</div>" : '<div class="panel">조건에 맞는 레시피를 찾지 못했어요. 재료나 선택 조건을 변경해보세요.</div>') +
+    sections +
     '<div class="actions"><button data-action="pantry">식재료 수정</button><button data-action="preferences">조건 다시 설정</button></div>';
 }
 
@@ -174,6 +179,15 @@ function detailScreen() {
       <section class="panel">
         <h2>조리 방법</h2>
         <ol class="steps">${recipe.steps.map((step, i) => `<li><span class="pill butter">${i + 1}단계</span><span>${step}</span></li>`).join("")}</ol>
+        <div class="timer">
+          <div class="row"><h3>조리 타이머</h3><span id="timer-display" aria-label="남은 시간"></span></div>
+          <form id="timer-form">
+            <label for="timer-minutes">시간(분)</label>
+            <input id="timer-minutes" name="minutes" type="number" min="1" max="120" step="1" required value="${timer.minutes ?? 5}">
+            <button class="primary" id="timer-start">시작</button>
+            <button type="button" data-action="timer-reset">초기화</button>
+          </form>
+        </div>
       </section>
     </div>` + back;
 }
@@ -185,10 +199,48 @@ function render() {
   document.querySelector("#phase").textContent = state.page + " / 4단계";
   screen.innerHTML = [ingredientsScreen, preferenceScreen, resultScreen, detailScreen][state.page - 1]();
   if (state.page === 4 && state.recipe) updateServings();
+  updateTimer();
+}
+
+function updateTimer() {
+  if (timer.endsAt) {
+    timer.remaining = Math.max(0, Math.ceil((timer.endsAt - Date.now()) / 1000));
+    if (!timer.remaining) {
+      timer.endsAt = 0;
+      timer.finished = true;
+    }
+  }
+  const time = [Math.floor(timer.remaining / 60), timer.remaining % 60]
+    .map(part => String(part).padStart(2, "0")).join(":");
+  const status = document.querySelector("#timer-status");
+  const message = timer.finished ? "조리 타이머가 끝났어요." : "";
+  if (status.textContent !== message) status.textContent = message;
+  const display = screen.querySelector("#timer-display");
+  if (!display) return;
+  display.textContent = time;
+  screen.querySelector("#timer-start").textContent = timer.endsAt ? "일시정지" : timer.paused ? "계속" : "시작";
+  screen.querySelector("#timer-minutes").disabled = Boolean(timer.endsAt);
 }
 
 screen.addEventListener("submit", event => {
   event.preventDefault();
+  if (event.target.id === "timer-form") {
+    updateTimer();
+    if (timer.endsAt) {
+      timer.endsAt = 0;
+      timer.paused = true;
+    } else {
+      const minutes = Number(screen.querySelector("#timer-minutes").value);
+      if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) return;
+      if (!timer.paused || minutes !== timer.minutes) timer.remaining = minutes * 60;
+      timer.minutes = minutes;
+      timer.paused = false;
+      timer.finished = false;
+      timer.endsAt = Date.now() + timer.remaining * 1000;
+    }
+    updateTimer();
+    return;
+  }
   if (event.target.id === "ingredient-form") {
     const input = screen.querySelector("#ingredient");
     const value = input.value.trim();
@@ -261,6 +313,10 @@ screen.addEventListener("click", event => {
     case "pantry": go(1); break;
     case "preferences": go(2); break;
     case "results": go(3); break;
+    case "timer-reset":
+      Object.assign(timer, { endsAt: 0, remaining: (timer.minutes ?? 5) * 60, paused: false, finished: false });
+      updateTimer();
+      break;
     case "recipe":
       state.recipe = state.results.find(item => item.recipe.id === button.dataset.id);
       state.servings = 1;
@@ -276,3 +332,4 @@ screen.addEventListener("click", event => {
 });
 
 render();
+setInterval(updateTimer, 250);
